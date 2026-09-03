@@ -16,6 +16,8 @@ from diffusers.schedulers.scheduling_ddpm import DDPMScheduler
 from diffusers.schedulers.scheduling_ddim import DDIMScheduler
 from diffusers.training_utils import EMAModel
 
+from losses import masked_mean
+
 
 class DiffusionPolicy(nn.Module):
     def __init__(self, args_override):
@@ -30,6 +32,13 @@ class DiffusionPolicy(nn.Module):
         self.ema_power = args_override['ema_power']
         self.lr = args_override['lr']
         self.weight_decay = 0
+
+        # The dataset loader returns images in [0, 1].  Keep the diffusion
+        # branch on the same ImageNet feature scale as ACT and CNNMLP.
+        self.image_normalize = transforms.Normalize(
+            mean=[0.485, 0.456, 0.406],
+            std=[0.229, 0.224, 0.225],
+        )
 
         self.num_kp = 32
         self.feature_dimension = 64
@@ -94,6 +103,7 @@ class DiffusionPolicy(nn.Module):
 
     def __call__(self, qpos, image, actions=None, is_pad=None):
         B = qpos.shape[0]
+        image = self.image_normalize(image)
         if actions is not None: # training time
             nets = self.nets
             all_features = []
@@ -126,7 +136,7 @@ class DiffusionPolicy(nn.Module):
             
             # L2 loss
             all_l2 = F.mse_loss(noise_pred, noise, reduction='none')
-            loss = (all_l2 * ~is_pad.unsqueeze(-1)).mean()
+            loss = masked_mean(all_l2, is_pad)
 
             loss_dict = {}
             loss_dict['l2_loss'] = loss
@@ -204,13 +214,15 @@ class ACTPolicy(nn.Module):
         self.optimizer = optimizer
         self.kl_weight = args_override['kl_weight']
         self.vq = args_override['vq']
+        self.image_normalize = transforms.Normalize(
+            mean=[0.485, 0.456, 0.406],
+            std=[0.229, 0.224, 0.225],
+        )
         print(f'KL Weight {self.kl_weight}')
 
     def __call__(self, qpos, image, actions=None, is_pad=None, vq_sample=None):
         env_state = None
-        normalize = transforms.Normalize(mean=[0.485, 0.456, 0.406],
-                                         std=[0.229, 0.224, 0.225])
-        image = normalize(image)
+        image = self.image_normalize(image)
         if actions is not None: # training time
             actions = actions[:, :self.model.num_queries]
             is_pad = is_pad[:, :self.model.num_queries]
@@ -224,7 +236,7 @@ class ACTPolicy(nn.Module):
             if self.vq:
                 loss_dict['vq_discrepancy'] = F.l1_loss(probs, binaries, reduction='mean')
             all_l1 = F.l1_loss(actions, a_hat, reduction='none')
-            l1 = (all_l1 * ~is_pad.unsqueeze(-1)).mean()
+            l1 = masked_mean(all_l1, is_pad)
             loss_dict['l1'] = l1
             loss_dict['kl'] = total_kld[0]
             loss_dict['loss'] = loss_dict['l1'] + loss_dict['kl'] * self.kl_weight
