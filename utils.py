@@ -87,13 +87,11 @@ class EpisodicDataset(torch.utils.data.Dataset):
                     action_len = episode_len - max(0, start_ts - 1) # hack, to make timesteps more aligned
 
             # self.is_sim = is_sim
-            padded_action = np.zeros((self.max_episode_len, original_action_shape[1]), dtype=np.float32)
-            padded_action[:action_len] = action
-            is_pad = np.zeros(self.max_episode_len)
-            is_pad[action_len:] = 1
-
-            padded_action = padded_action[:self.chunk_size]
-            is_pad = is_pad[:self.chunk_size]
+            chunk_size = self.max_episode_len if self.chunk_size is None else self.chunk_size
+            action_len = min(action_len, chunk_size)
+            padded_action = np.zeros((chunk_size, original_action_shape[1]), dtype=np.float32)
+            padded_action[:action_len] = action[:action_len]
+            is_pad = np.arange(chunk_size) >= action_len
 
             # new axis for different cameras
             all_cam_images = []
